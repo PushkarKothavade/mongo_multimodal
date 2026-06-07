@@ -1,6 +1,6 @@
 
 'use client'
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type ReactElement } from 'react';
 import { Bot, User, Send, ChevronDown, ChevronRight, BrainCircuit, History, MessageSquare, Image as ImageIcon, Loader2, Search, Globe, Eye, ChevronUp, Copy, Check, Brain, Database, Mail, ClipboardList, Link, StopCircle } from 'lucide-react';
 import { useSelection } from './SelectionContext';
 import { Message, AgentPlan, ConversationReference } from '@/types/clientTypes';
@@ -244,6 +244,7 @@ export default function AgentView({ projectId }: AgentViewProps) {
             };
 
             setMessages(prev => [...prev, assistantMessage!]);
+            const activeAssistantMessage = assistantMessage;
 
             if (reader) {
                 let buffer = '';
@@ -278,20 +279,20 @@ export default function AgentView({ projectId }: AgentViewProps) {
                                     try {
                                         const text = JSON.parse(payload);
                                         if (text) {
-                                            assistantMessage.content += text;
+                                            activeAssistantMessage.content += text;
                                             setMessages(prev => prev.map(m =>
-                                                m.id === assistantMessage.id
-                                                    ? { ...m, content: assistantMessage.content }
+                                                m.id === activeAssistantMessage.id
+                                                    ? { ...m, content: activeAssistantMessage.content }
                                                     : m
                                             ));
                                         }
                                     } catch {
                                         // If not JSON, treat as plain text
                                         if (payload) {
-                                            assistantMessage.content += payload;
+                                            activeAssistantMessage.content += payload;
                                             setMessages(prev => prev.map(m =>
-                                                m.id === assistantMessage.id
-                                                    ? { ...m, content: assistantMessage.content }
+                                                m.id === activeAssistantMessage.id
+                                                    ? { ...m, content: activeAssistantMessage.content }
                                                     : m
                                             ));
                                         }
@@ -365,7 +366,7 @@ export default function AgentView({ projectId }: AgentViewProps) {
                 if (messageToolCalls.length > 0) {
                     setToolCallsMetadata(prev => {
                         const newMap = new Map(prev);
-                        newMap.set(assistantMessage.id, messageToolCalls);
+                        newMap.set(activeAssistantMessage.id, messageToolCalls);
                         return newMap;
                     });
 
@@ -460,9 +461,10 @@ export default function AgentView({ projectId }: AgentViewProps) {
             setAbortController(null);
             // Save completed plan for this message before resetting
             if (currentPlan && assistantMessage) {
+                const completedAssistantMessage = assistantMessage;
                 setCompletedPlans(prev => {
                     const newMap = new Map(prev);
-                    newMap.set(assistantMessage.id, currentPlan);
+                    newMap.set(completedAssistantMessage.id, currentPlan);
                     return newMap;
                 });
             }
@@ -576,7 +578,7 @@ export default function AgentView({ projectId }: AgentViewProps) {
                                             const matches = Array.from(textContent.matchAll(citationRegex));
 
                                             if (matches.length > 0) {
-                                                const parts: (string | JSX.Element)[] = [];
+                                                const parts: (string | ReactElement)[] = [];
                                                 let lastIndex = 0;
 
                                                 matches.forEach((match, idx) => {
