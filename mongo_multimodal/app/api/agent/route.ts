@@ -15,7 +15,44 @@ import { ObjectId } from 'mongodb';
 
 export const maxDuration = 60;
 
+type LlmProvider = 'claude' | 'openai';
 
+function jsonError(message: string, status: number) {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+function getSelectedProvider(): LlmProvider {
+  const provider = (process.env.LLM_FOR_ANALYSIS || 'claude').toLowerCase();
+
+  if (provider === 'openai') {
+    return 'openai';
+  }
+
+  if (provider !== 'claude') {
+    console.warn(`Unsupported LLM_FOR_ANALYSIS value "${provider}". Falling back to Claude.`);
+  }
+
+  return 'claude';
+}
+
+function getChatModel() {
+  const selectedProvider = getSelectedProvider();
+
+  if (selectedProvider === 'openai') {
+    if (!process.env.OPENAI_API_KEY) {
+      throw new Error('OPENAI_API_KEY is required when LLM_FOR_ANALYSIS is set to "openai"');
+    }
+    return openai('gpt-5-nano-2025-08-07');
+  }
+
+  if (!process.env.ANTHROPIC_API_KEY) {
+    throw new Error('ANTHROPIC_API_KEY is required for Claude agent responses');
+  }
+  return anthropic('claude-haiku-4-5-20251001');
+}
 
 // Tool to search for information within a project (returns at most 2 highly-relevant hits)
 async function searchProjectData(projectId: string, query: string) {
@@ -111,11 +148,9 @@ async function analyzeImage(projectId: string, dataId: string, userQuery: string
 - Highlight any issues, recommendations, or notable observations
 - Be concise and avoid describing basic visual elements
 - If the image contains text, extract and summarize key information`;
-  const selectedProvider = (process.env.LLM_FOR_ANALYSIS as 'claude' | 'openai') || 'claude';
-
     // Create a message with the image for Claude to analyze
     const analysisResult = await streamText({
-      model: selectedProvider === 'claude' ? anthropic('claude-haiku-4-5-20251001') : openai('gpt-5-nano-2025-08-07'),
+      model: getChatModel(),
       maxOutputTokens: 4096,
       messages: [
         {
@@ -350,7 +385,7 @@ export async function POST(req: Request) {
     const {
       messages,
       projectId,
-      sessionId = `session_${Date.now()}`,
+      sessionId: requestedSessionId,
       analysisDepth = 'general',
       selectedDataIds,
       // Tool toggles from UI (default based on feature availability)
@@ -360,10 +395,25 @@ export async function POST(req: Request) {
     } = await req.json();
 
     if (!projectId) {
-      return new Response("Project ID is required", { status: 400 });
+      return jsonError('Project ID is required', 400);
+    }
+
+    if (!ObjectId.isValid(projectId)) {
+      return jsonError('Invalid project ID', 400);
+    }
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return jsonError('At least one message is required', 400);
     }
 
     const lastMessage = messages[messages.length - 1];
+    if (!lastMessage || typeof lastMessage.content !== 'string' || !lastMessage.content.trim()) {
+      return jsonError('Message content is required', 400);
+    }
+
+    const sessionId = typeof requestedSessionId === 'string' && requestedSessionId.trim()
+      ? requestedSessionId
+      : `session_${Date.now()}`;
     const maxAnalyses = analysisDepth === 'deep' ? 5 : 3;
 
     // Extract user query from the last message
@@ -390,11 +440,21 @@ export async function POST(req: Request) {
       _id: new ObjectId(projectId)
     });
 
+    if (!project) {
+      return jsonError('Project not found', 404);
+    }
+
     const projectContext = {
       name: project?.name,
       description: project?.description
     };
-    const selectedProvider = (process.env.LLM_FOR_ANALYSIS as 'claude' | 'openai') || 'claude';
+    let model: ReturnType<typeof getChatModel>;
+    try {
+      model = getChatModel();
+    } catch (error) {
+      console.error('Agent model configuration error:', error);
+      return jsonError(error instanceof Error ? error.message : 'Agent model is not configured', 503);
+    }
 
     // Track tool executions and plan
     let currentPlan: AgentPlan | undefined;
@@ -402,7 +462,7 @@ export async function POST(req: Request) {
     let stepCounter = 0;
 
     const result = await streamText({
-      model: selectedProvider === 'claude' ? anthropic('claude-haiku-4-5-20251001') : openai('gpt-5-nano-2025-08-07'),
+      model,
       maxOutputTokens: 8192,
       system: `You are Claude, an expert AI research assistant specializing in multimodal data analysis and research.
 
@@ -1112,9 +1172,6 @@ Never end your response immediately after tool calls. Always synthesize and pres
     });
   } catch (error) {
     console.error('Agent API Error:', error);
-    return new Response(JSON.stringify({ error: error instanceof Error ? error.message : 'Internal server error' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' }
-    });
+    return jsonError(error instanceof Error ? error.message : 'Internal server error', 500);
   }
 }

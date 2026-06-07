@@ -1,6 +1,6 @@
 
 'use client'
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type ReactElement } from 'react';
 import { Bot, User, Send, ChevronDown, ChevronRight, BrainCircuit, History, MessageSquare, Image as ImageIcon, Loader2, Search, Globe, Eye, ChevronUp, Copy, Check, Brain, Database, Mail, ClipboardList, Link, StopCircle } from 'lucide-react';
 import { useSelection } from './SelectionContext';
 import { Message, AgentPlan, ConversationReference } from '@/types/clientTypes';
@@ -158,6 +158,24 @@ export default function AgentView({ projectId }: AgentViewProps) {
         }
     };
 
+    const readErrorMessage = async (response: Response) => {
+        const fallback = `Request failed with status ${response.status}`;
+
+        try {
+            const text = await response.text();
+            if (!text) return fallback;
+
+            try {
+                const parsed = JSON.parse(text);
+                return typeof parsed.error === 'string' ? parsed.error : fallback;
+            } catch {
+                return text;
+            }
+        } catch {
+            return fallback;
+        }
+    };
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!input.trim() || isLoading) return;
@@ -205,7 +223,16 @@ export default function AgentView({ projectId }: AgentViewProps) {
                 signal: controller.signal
             });
 
-            if (!response.ok) throw new Error('Failed to send message');
+            if (!response.ok) {
+                const errorMessage = await readErrorMessage(response);
+                setMessages(prev => [...prev, {
+                    id: `msg_${Date.now()}_error`,
+                    role: 'assistant',
+                    content: `_Sorry, I couldn't send that message: ${errorMessage}_`,
+                    createdAt: new Date()
+                }]);
+                return;
+            }
 
             const reader = response.body?.getReader();
             const decoder = new TextDecoder();
@@ -217,6 +244,7 @@ export default function AgentView({ projectId }: AgentViewProps) {
             };
 
             setMessages(prev => [...prev, assistantMessage!]);
+            const activeAssistantMessage = assistantMessage;
 
             if (reader) {
                 let buffer = '';
@@ -251,20 +279,20 @@ export default function AgentView({ projectId }: AgentViewProps) {
                                     try {
                                         const text = JSON.parse(payload);
                                         if (text) {
-                                            assistantMessage.content += text;
+                                            activeAssistantMessage.content += text;
                                             setMessages(prev => prev.map(m =>
-                                                m.id === assistantMessage.id
-                                                    ? { ...m, content: assistantMessage.content }
+                                                m.id === activeAssistantMessage.id
+                                                    ? { ...m, content: activeAssistantMessage.content }
                                                     : m
                                             ));
                                         }
                                     } catch {
                                         // If not JSON, treat as plain text
                                         if (payload) {
-                                            assistantMessage.content += payload;
+                                            activeAssistantMessage.content += payload;
                                             setMessages(prev => prev.map(m =>
-                                                m.id === assistantMessage.id
-                                                    ? { ...m, content: assistantMessage.content }
+                                                m.id === activeAssistantMessage.id
+                                                    ? { ...m, content: activeAssistantMessage.content }
                                                     : m
                                             ));
                                         }
@@ -338,7 +366,7 @@ export default function AgentView({ projectId }: AgentViewProps) {
                 if (messageToolCalls.length > 0) {
                     setToolCallsMetadata(prev => {
                         const newMap = new Map(prev);
-                        newMap.set(assistantMessage.id, messageToolCalls);
+                        newMap.set(activeAssistantMessage.id, messageToolCalls);
                         return newMap;
                     });
 
@@ -421,15 +449,22 @@ export default function AgentView({ projectId }: AgentViewProps) {
                 }]);
             } else {
                 console.error('Error:', error);
+                setMessages(prev => [...prev, {
+                    id: `msg_${Date.now()}_error`,
+                    role: 'assistant',
+                    content: `_Sorry, something went wrong while sending that message._`,
+                    createdAt: new Date()
+                }]);
             }
         } finally {
             setIsLoading(false);
             setAbortController(null);
             // Save completed plan for this message before resetting
             if (currentPlan && assistantMessage) {
+                const completedAssistantMessage = assistantMessage;
                 setCompletedPlans(prev => {
                     const newMap = new Map(prev);
-                    newMap.set(assistantMessage.id, currentPlan);
+                    newMap.set(completedAssistantMessage.id, currentPlan);
                     return newMap;
                 });
             }
@@ -543,7 +578,7 @@ export default function AgentView({ projectId }: AgentViewProps) {
                                             const matches = Array.from(textContent.matchAll(citationRegex));
 
                                             if (matches.length > 0) {
-                                                const parts: (string | JSX.Element)[] = [];
+                                                const parts: (string | ReactElement)[] = [];
                                                 let lastIndex = 0;
 
                                                 matches.forEach((match, idx) => {
